@@ -83,6 +83,10 @@ public:
         Search,
     };
 
+    // Reverse mode: newest messages at top, scroll down for history
+    // Set to false to restore normal behavior. constexpr = zero runtime cost.
+    static constexpr bool reverseMode_ = true;
+
     /// Creates a channel view without a split.
     /// In such a view, usercards and reply-threads can't be opened.
     ///

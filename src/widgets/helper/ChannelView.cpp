@@ -384,15 +384,24 @@ ChannelView::ChannelView(InternalCtor /*tag*/, QWidget *parent, Split *split,
 
 void ChannelView::initializeLayout()
 {
-    this->goToBottom_ = new LabelButton("More messages below", this);
+    this->goToBottom_ = new LabelButton(
+        reverseMode_ ? "More messages above" : "More messages below", this);
     this->goToBottom_->setStyleSheet(
         "background-color: rgba(0,0,0,0.66); color: #FFF;");
     this->goToBottom_->setVisible(false);
 
     QObject::connect(this->goToBottom_, &Button::leftClicked, this, [this] {
         QTimer::singleShot(180, this, [this] {
-            this->scrollBar_->scrollToBottom(
-                getSettings()->enableSmoothScrollingNewMessages.getValue());
+            if (reverseMode_)
+            {
+                this->scrollBar_->scrollToTop(
+                    getSettings()->enableSmoothScrollingNewMessages.getValue());
+            }
+            else
+            {
+                this->scrollBar_->scrollToBottom(
+                    getSettings()->enableSmoothScrollingNewMessages.getValue());
+            }
         });
     });
 }
@@ -680,9 +689,18 @@ void ChannelView::performLayout(bool causedByScrollbar, bool causedByShow)
     /// Get messages and check if there are at least 1
     const auto &messages = this->getMessagesSnapshot();
 
-    this->showingLatestMessages_ =
-        this->scrollBar_->isAtBottom() ||
-        (!this->scrollBar_->isVisible() && !causedByScrollbar);
+    if (reverseMode_)
+    {
+        this->showingLatestMessages_ =
+            (this->scrollBar_->getRelativeCurrentValue() <= 0.001) ||
+            (!this->scrollBar_->isVisible() && !causedByScrollbar);
+    }
+    else
+    {
+        this->showingLatestMessages_ =
+            this->scrollBar_->isAtBottom() ||
+            (!this->scrollBar_->isVisible() && !causedByScrollbar);
+    }
 
     /// Layout visible messages
     this->layoutVisibleMessages(messages);
@@ -690,14 +708,74 @@ void ChannelView::performLayout(bool causedByScrollbar, bool causedByShow)
     /// Update scrollbar
     this->updateScrollbar(messages, causedByScrollbar, causedByShow);
 
-    this->goToBottom_->setVisible(this->enableScrollingToBottom_ &&
-                                  this->scrollBar_->isVisible() &&
-                                  !this->scrollBar_->isAtBottom());
+    if (reverseMode_)
+    {
+        this->goToBottom_->setVisible(
+            this->enableScrollingToBottom_ &&
+            this->scrollBar_->isVisible() &&
+            this->scrollBar_->getRelativeCurrentValue() > 0.001);
+    }
+    else
+    {
+        this->goToBottom_->setVisible(this->enableScrollingToBottom_ &&
+                                      this->scrollBar_->isVisible() &&
+                                      !this->scrollBar_->isAtBottom());
+    }
 }
 
 void ChannelView::layoutVisibleMessages(
     const std::vector<MessageLayoutPtr> &messages)
 {
+    if (reverseMode_)
+    {
+        const auto scrollVal = this->scrollBar_->getRelativeCurrentValue();
+        const auto startFromEnd = size_t(scrollVal);
+        const auto layoutWidth = this->getLayoutWidth();
+        const auto flags = this->getFlags();
+        auto redrawRequired = false;
+
+        if (messages.size() > startFromEnd)
+        {
+            auto idx = messages.size() - 1 - startFromEnd;
+            auto y = -(messages[idx]->getHeight() *
+                       fmod(scrollVal, 1.0));
+
+            auto [selectedChannel, mcFlags] = this->getMultiChannelInfo();
+            auto layoutFlags = flags | mcFlags;
+
+            for (auto i = idx; ; )
+            {
+                if (y > this->height())
+                    break;
+
+                const auto &message = messages[i];
+                redrawRequired |= message->layout(
+                    {
+                        .messageColors = this->messageColors_,
+                        .flags = layoutFlags,
+                        .width = layoutWidth,
+                        .scale = this->scale(),
+                        .imageScale = this->scale() *
+                                      static_cast<float>(this->devicePixelRatio()),
+                        .selectedChannel = selectedChannel,
+                        .message = *message->getMessage(),
+                    },
+                    this->bufferInvalidationQueued_);
+
+                y += message->getHeight();
+
+                if (i == 0)
+                    break;
+                --i;
+            }
+            this->bufferInvalidationQueued_ = false;
+        }
+
+        if (redrawRequired)
+            this->queueUpdate();
+        return;
+    }
+
     const auto start = size_t(this->scrollBar_->getRelativeCurrentValue());
     const auto layoutWidth = this->getLayoutWidth();
     const auto flags = this->getFlags();
@@ -801,9 +879,18 @@ void ChannelView::updateScrollbar(const std::vector<MessageLayoutPtr> &messages,
     if (this->enableScrollingToBottom_ && this->showingLatestMessages_ &&
         showScrollbar && !causedByScrollbar)
     {
-        this->scrollBar_->scrollToBottom(
-            !causedByShow &&
-            getSettings()->enableSmoothScrollingNewMessages.getValue());
+        if (reverseMode_)
+        {
+            this->scrollBar_->scrollToTop(
+                !causedByShow &&
+                getSettings()->enableSmoothScrollingNewMessages.getValue());
+        }
+        else
+        {
+            this->scrollBar_->scrollToBottom(
+                !causedByShow &&
+                getSettings()->enableSmoothScrollingNewMessages.getValue());
+        }
     }
 }
 
@@ -1139,9 +1226,12 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel)
     if (!this->isVisible() && !this->scrollBar_->isVisible())
     {
         // If we're not visible and the scrollbar is not (yet) visible,
-        // we need to make sure that it's at the bottom when this view is laid
-        // out later.
-        this->scrollBar_->scrollToBottom();
+        // we need to make sure that it's at the correct end when this view is
+        // laid out later.
+        if (reverseMode_)
+            this->scrollBar_->scrollToTop();
+        else
+            this->scrollBar_->scrollToBottom();
     }
     this->queueUpdate();
 
@@ -1262,7 +1352,10 @@ void ChannelView::messageAppended(MessagePtr &message,
             this->scrollBar_->offsetMinimum(1);
             if (this->showingLatestMessages_ && !this->isVisible())
             {
-                this->scrollBar_->scrollToBottom(false);
+                if (reverseMode_)
+                    this->scrollBar_->scrollToTop(false);
+                else
+                    this->scrollBar_->scrollToBottom(false);
             }
             this->selection_.shiftMessageIndex(1);
             this->doubleClickSelection_.shiftMessageIndex(1);
@@ -1321,13 +1414,22 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
     auto addedMessages = this->messages_.pushFront(messageRefs);
     if (!addedMessages.empty())
     {
-        if (this->scrollBar_->isAtBottom())
+        if (reverseMode_)
         {
-            this->scrollBar_->scrollToBottom();
+            // In reverse mode, older messages go to visual bottom.
+            // Scroll value is relative to end of snapshot, so
+            // front-insertion doesn't shift our view position.
         }
         else
         {
-            this->scrollBar_->offset(qreal(addedMessages.size()));
+            if (this->scrollBar_->isAtBottom())
+            {
+                this->scrollBar_->scrollToBottom();
+            }
+            else
+            {
+                this->scrollBar_->offset(qreal(addedMessages.size()));
+            }
         }
         this->scrollBar_->offsetMaximum(qreal(addedMessages.size()));
     }
@@ -1426,8 +1528,16 @@ void ChannelView::resizeEvent(QResizeEvent * /*event*/)
     this->scrollBar_->setGeometry(this->width() - this->scrollBar_->width(), 0,
                                   this->scrollBar_->width(), this->height());
 
-    this->goToBottom_->setGeometry(0, this->height() - int(this->scale() * 26),
-                                   this->width(), int(this->scale() * 26));
+    if (reverseMode_)
+    {
+        this->goToBottom_->setGeometry(0, 0,
+                                        this->width(), int(this->scale() * 26));
+    }
+    else
+    {
+        this->goToBottom_->setGeometry(0, this->height() - int(this->scale() * 26),
+                                        this->width(), int(this->scale() * 26));
+    }
 
     this->scrollBar_->raise();
 
@@ -1603,8 +1713,18 @@ void ChannelView::scrollToMessageLayout(MessageLayout *layout,
 
     if (this->showScrollBar_)
     {
-        this->getScrollBar().setDesiredValue(this->scrollBar_->getMinimum() +
-                                             qreal(messageIdx));
+        if (reverseMode_)
+        {
+            auto &snap = this->getMessagesSnapshot();
+            this->getScrollBar().setDesiredValue(
+                this->scrollBar_->getMinimum() +
+                qreal(snap.size() - 1 - messageIdx));
+        }
+        else
+        {
+            this->getScrollBar().setDesiredValue(
+                this->scrollBar_->getMinimum() + qreal(messageIdx));
+        }
     }
 }
 
@@ -1661,6 +1781,115 @@ void ChannelView::paintEvent(QPaintEvent *event)
 void ChannelView::drawMessages(QPainter &painter, const QRect &area)
 {
     auto &messagesSnapshot = this->getMessagesSnapshot();
+
+    if (reverseMode_)
+    {
+        const auto scrollVal = this->scrollBar_->getRelativeCurrentValue();
+        const auto startFromEnd = size_t(scrollVal);
+
+        if (startFromEnd >= messagesSnapshot.size())
+            return;
+
+        auto idx = messagesSnapshot.size() - 1 - startFromEnd;
+        size_t firstDrawnIdx = idx;
+
+        MessageLayout *end = nullptr;
+
+        MessagePaintContext ctx = {
+            .painter = painter,
+            .selection = this->selection_,
+            .colorProvider = ColorProvider::instance(),
+            .messageColors = this->messageColors_,
+            .preferences = this->messagePreferences_,
+            .canvasWidth = this->width(),
+            .isWindowFocused = this->window() == QApplication::activeWindow(),
+            .isMentions = this->underlyingChannel_ ==
+                          getApp()->getTwitch()->getMentionsChannel(),
+            .y = -static_cast<int>(
+                messagesSnapshot[idx]->getHeight() *
+                fmod(scrollVal, 1.0)),
+            .messageIndex = idx,
+            .isLastReadMessage = false,
+        };
+        bool showLastMessageIndicator = getSettings()->showLastMessageIndicator;
+
+        QRect animationArea;
+        auto areaContainsY = [&area](auto y) {
+            return y >= area.y() && y < area.y() + area.height();
+        };
+
+        for (;;)
+        {
+            MessageLayout *layout = messagesSnapshot[ctx.messageIndex].get();
+
+            ctx.isLastReadMessage = showLastMessageIndicator &&
+                (this->lastReadMessage_.get() == layout);
+
+            if (areaContainsY(ctx.y) ||
+                areaContainsY(ctx.y + layout->getHeight()) ||
+                (ctx.y < area.y() && layout->getHeight() > area.height()))
+            {
+                auto paintResult = layout->paint(ctx);
+                if (paintResult.hasAnimatedElements)
+                {
+                    if (animationArea.isNull())
+                    {
+                        animationArea = QRect{
+                            0, ctx.y, layout->getWidth(), layout->getHeight(),
+                        };
+                    }
+                    else
+                    {
+                        animationArea.setBottom(ctx.y + layout->getHeight());
+                        animationArea.setWidth(
+                            std::max(layout->getWidth(), animationArea.width()));
+                    }
+                }
+
+                if (this->highlightedMessage_ == layout)
+                {
+                    painter.fillRect(
+                        QRect{0, ctx.y, layout->getWidth(), layout->getHeight()},
+                        this->highlightAnimation_.currentValue().value<QColor>());
+                    if (this->highlightAnimation_.state() ==
+                        QVariantAnimation::Stopped)
+                    {
+                        this->highlightedMessage_ = nullptr;
+                    }
+                }
+            }
+
+            ctx.y += layout->getHeight();
+            end = layout;
+
+            if (ctx.y > this->height())
+                break;
+            if (ctx.messageIndex == 0)
+                break;
+            --ctx.messageIndex;
+        }
+
+        if (this->height() <= area.height())
+            this->animationArea_ = animationArea;
+
+        if (end == nullptr)
+            return;
+
+        size_t lastDrawnIdx = ctx.messageIndex;
+        for (size_t i = lastDrawnIdx; i <= firstDrawnIdx; ++i)
+        {
+            auto it = this->messagesOnScreen_.find(messagesSnapshot[i]);
+            if (it != this->messagesOnScreen_.end())
+                this->messagesOnScreen_.erase(it);
+        }
+        for (const auto &item : this->messagesOnScreen_)
+            item->deleteBuffer();
+        this->messagesOnScreen_.clear();
+        for (size_t i = lastDrawnIdx; i <= firstDrawnIdx; ++i)
+            this->messagesOnScreen_.insert(messagesSnapshot[i]);
+
+        return;
+    }
 
     const auto start = size_t(this->scrollBar_->getRelativeCurrentValue());
 
@@ -3312,6 +3541,40 @@ bool ChannelView::tryGetMessageAt(QPointF p,
                                   QPointF &relativePos, int &index)
 {
     auto &messagesSnapshot = this->getMessagesSnapshot();
+
+    if (reverseMode_)
+    {
+        const auto scrollVal = this->scrollBar_->getRelativeCurrentValue();
+        const auto startFromEnd = size_t(scrollVal);
+
+        if (startFromEnd >= messagesSnapshot.size())
+            return false;
+
+        auto idx = messagesSnapshot.size() - 1 - startFromEnd;
+
+        qreal y = -(messagesSnapshot[idx]->getHeight() *
+                    fmod(scrollVal, 1.0));
+
+        for (auto i = idx; ; )
+        {
+            auto message = messagesSnapshot[i];
+
+            if (p.y() < y + message->getHeight())
+            {
+                relativePos = QPointF(p.x(), p.y() - y);
+                _message = message;
+                index = i;
+                return true;
+            }
+
+            y += message->getHeight();
+
+            if (i == 0)
+                break;
+            --i;
+        }
+        return false;
+    }
 
     const auto start = size_t(this->scrollBar_->getRelativeCurrentValue());
 

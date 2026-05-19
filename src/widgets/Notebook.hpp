@@ -231,7 +231,7 @@ private:
     bool refreshPaused_ = false;
     bool refreshRequested_ = false;
 
-    NotebookTabLocation tabLocation_ = NotebookTabLocation::Top;
+    NotebookTabLocation tabLocation_ = NotebookTabLocation::Bottom;
 
     QAction *lockNotebookLayoutAction_;
     QAction *toggleTopMostAction_;

@@ -106,8 +106,17 @@ Split::Split(QWidget *parent)
     this->vbox_->setContentsMargins(1, 1, 1, 1);
 
     this->vbox_->addWidget(this->header_);
-    this->vbox_->addWidget(this->view_, 1);
-    this->vbox_->addWidget(this->input_);
+    if (ChannelView::reverseMode_)
+    {
+        // Reverse mode: input above chat, newest messages below input
+        this->vbox_->addWidget(this->input_);
+        this->vbox_->addWidget(this->view_, 1);
+    }
+    else
+    {
+        this->vbox_->addWidget(this->view_, 1);
+        this->vbox_->addWidget(this->input_);
+    }
 
     this->input_->ui_.textEdit->installEventFilter(parent);
 
